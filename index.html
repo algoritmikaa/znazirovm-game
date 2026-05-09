@@ -1,0 +1,738 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>3D Перестрелка с монстрами - Top-Down Shooter</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            font-family: 'Courier New', monospace;
+            font-weight: bold;
+        }
+        /* Интерфейс поверх canvas */
+        #ui {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            right: 20px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            background: rgba(0,0,0,0.65);
+            backdrop-filter: blur(8px);
+            padding: 10px 25px;
+            border-radius: 40px;
+            color: white;
+            z-index: 10;
+            pointer-events: none;
+            font-size: 1.2rem;
+            border: 1px solid rgba(255,215,0,0.5);
+            font-weight: bold;
+        }
+        .stat {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            background: #11181fe6;
+            padding: 5px 16px;
+            border-radius: 40px;
+        }
+        .bar-container {
+            width: 180px;
+            height: 18px;
+            background: #3a2a2a;
+            border-radius: 40px;
+            overflow: hidden;
+        }
+        .hp-bar { height: 100%; background: #dc4c3e; width: 100%; }
+        .armor-bar { height: 100%; background: #3e9bdc; width: 0%; }
+        .ammo-text { background: #1e2a2a; padding: 4px 16px; border-radius: 32px; color: #ffd966; }
+        .level-badge { background: #7a2e7a; padding: 4px 18px; border-radius: 32px; box-shadow: 0 0 6px #ff66cc; }
+        button {
+            pointer-events: auto;
+            background: #d98c2f;
+            border: none;
+            font-family: inherit;
+            font-weight: bold;
+            padding: 6px 20px;
+            border-radius: 60px;
+            color: white;
+            cursor: pointer;
+            transition: 0.2s;
+        }
+        button:hover { background: #f0a34b; transform: scale(0.97); }
+        .overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0,0,0,0.85);
+            backdrop-filter: blur(12px);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 20;
+            color: white;
+            text-align: center;
+            pointer-events: auto;
+        }
+        .hidden { display: none; }
+        .message {
+            position: absolute;
+            bottom: 30%;
+            left: 50%;
+            transform: translateX(-50%);
+            background: #ffd966dd;
+            color: #1f2a2a;
+            padding: 12px 28px;
+            border-radius: 60px;
+            font-size: 1.8rem;
+            font-weight: bold;
+            white-space: nowrap;
+            z-index: 15;
+            pointer-events: none;
+            font-family: monospace;
+        }
+        #crosshair {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: 24px;
+            height: 24px;
+            transform: translate(-50%, -50%);
+            pointer-events: none;
+            z-index: 25;
+        }
+        #crosshair::before, #crosshair::after {
+            content: '';
+            position: absolute;
+            background: white;
+            box-shadow: 0 0 4px cyan;
+        }
+        #crosshair::before {
+            top: 10px;
+            left: 10px;
+            width: 4px;
+            height: 4px;
+            background: red;
+        }
+        /* просто линиями */
+        .cross {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: 20px;
+            height: 20px;
+            margin: -10px 0 0 -10px;
+            border: 2px solid white;
+            border-radius: 50%;
+        }
+        .cross:before, .cross:after {
+            content: '';
+            position: absolute;
+            background: white;
+        }
+        .cross:before {
+            top: 8px;
+            left: 0;
+            width: 20px;
+            height: 2px;
+        }
+        .cross:after {
+            top: 0;
+            left: 8px;
+            width: 2px;
+            height: 20px;
+        }
+    </style>
+</head>
+<body>
+    <div id="ui">
+        <div class="stat">❤️ Здоровье <div class="bar-container"><div id="hpFill" class="hp-bar"></div></div></div>
+        <div class="stat">🛡️ Броня <div class="bar-container"><div id="armorFill" class="armor-bar"></div></div></div>
+        <div class="stat">🔫 Патроны <span id="ammoCounter" class="ammo-text">30</span></div>
+        <div class="stat">🌀 Уровень <span id="levelNum" class="level-badge">1</span></div>
+        <button id="restartBtn">⟳ Рестарт (R)</button>
+    </div>
+    <div id="crosshair"><div class="cross"></div></div>
+    <div id="levelMessage" class="message hidden"></div>
+    <div id="gameOverPanel" class="overlay hidden">
+        <h1>💀 GAME OVER 💀</h1>
+        <p>Вы погибли...</p>
+        <button id="restartGameOver">Начать заново</button>
+    </div>
+    <div id="winPanel" class="overlay hidden">
+        <h1>🏆 ПОБЕДА! 🏆</h1>
+        <p id="winStats"></p>
+        <button id="restartWin">Играть снова</button>
+    </div>
+
+    <!-- Подключаем Three.js и дополнения -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.128.0/build/three.module.js"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+
+        // --- Инициализация сцены ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x071a2b);
+        scene.fog = new THREE.FogExp2(0x071a2b, 0.008);
+        
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 12, 0);
+        camera.rotation.x = -Math.PI / 2.8;
+        
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        document.body.appendChild(renderer.domElement);
+        
+        // Освещение
+        const ambientLight = new THREE.AmbientLight(0x404060);
+        scene.add(ambientLight);
+        const dirLight = new THREE.DirectionalLight(0xfff5e0, 1);
+        dirLight.position.set(5, 12, 3);
+        dirLight.castShadow = true;
+        dirLight.receiveShadow = true;
+        scene.add(dirLight);
+        const fillLight = new THREE.PointLight(0x4466cc, 0.4);
+        fillLight.position.set(0, 5, 0);
+        scene.add(fillLight);
+        
+        // Пол (прозрачная сетка)
+        const gridHelper = new THREE.GridHelper(60, 30, 0x88aaff, 0x335588);
+        gridHelper.position.y = -0.5;
+        scene.add(gridHelper);
+        const planeMat = new THREE.MeshStandardMaterial({ color: 0x1a3a4a, roughness: 0.7, metalness: 0.1, transparent: true, opacity: 0.5 });
+        const groundPlane = new THREE.Mesh(new THREE.PlaneGeometry(50, 50), planeMat);
+        groundPlane.rotation.x = -Math.PI/2;
+        groundPlane.position.y = -0.6;
+        groundPlane.receiveShadow = true;
+        scene.add(groundPlane);
+        
+        // --- Игровые переменные ---
+        let gameActive = true;
+        let winCondition = false;
+        let currentLevel = 1;
+        let killsTotal = 0;
+        let levelTransition = false;
+        let transitionTimer = null;
+        
+        // Игрок
+        let player = {
+            mesh: null,
+            hp: 100,
+            maxHp: 100,
+            armor: 0,
+            maxArmor: 100,
+            ammo: 30,
+            speed: 5.2,
+            invincibleTimer: 0
+        };
+        
+        // Динамические списки
+        let enemies = [];        // { mesh, type, hp, speed, damage, radius, shootCooldown, lastShot, shootDelay, color }
+        let bullets = [];        // { mesh, direction, speed, damage, isPlayer, life, position }
+        let lootBoxes = [];      // { mesh, itemType, value, position }
+        
+        // Управление
+        const keyState = { w: false, s: false, a: false, d: false };
+        let mouseX = 0, mouseY = 0;
+        let mouseDown = false;
+        let lastShootTime = 0;
+        const SHOOT_DELAY = 0.12;
+        let rafId = null;
+        
+        // Спавн ящиков
+        let boxRespawnTimer = 0;
+        const BOX_INTERVAL = 8;
+        
+        // --- Вспомогательные функции ---
+        function updateUI() {
+            const hpPercent = (player.hp / player.maxHp) * 100;
+            document.getElementById('hpFill').style.width = `${Math.max(0, hpPercent)}%`;
+            const armorPercent = (player.armor / player.maxArmor) * 100;
+            document.getElementById('armorFill').style.width = `${armorPercent}%`;
+            document.getElementById('ammoCounter').innerText = player.ammo;
+            document.getElementById('levelNum').innerText = currentLevel;
+        }
+        
+        function damagePlayer(amount) {
+            if (!gameActive || winCondition) return;
+            if (player.invincibleTimer > 0) return;
+            let remaining = amount;
+            if (player.armor > 0) {
+                let absorb = Math.min(remaining * 0.5, player.armor);
+                player.armor -= absorb;
+                remaining -= absorb;
+            }
+            player.hp -= remaining;
+            if (player.hp <= 0) {
+                player.hp = 0;
+                gameActive = false;
+                winCondition = false;
+                showGameOver();
+            }
+            player.invincibleTimer = 0.65;
+            updateUI();
+        }
+        
+        function healPlayer(amount) { if(gameActive){ player.hp = Math.min(player.maxHp, player.hp + amount); updateUI(); } }
+        function addArmor(amount) { if(gameActive){ player.armor = Math.min(player.maxArmor, player.armor + amount); updateUI(); } }
+        function addAmmo(amount) { if(gameActive){ player.ammo += amount; updateUI(); } }
+        
+        // Создание игрока (сфера)
+        const playerGeo = new THREE.SphereGeometry(0.65, 32, 32);
+        const playerMat = new THREE.MeshStandardMaterial({ color: 0x4caf7f, emissive: 0x226622, roughness: 0.3 });
+        const playerMesh = new THREE.Mesh(playerGeo, playerMat);
+        playerMesh.castShadow = true;
+        playerMesh.receiveShadow = true;
+        playerMesh.position.set(0, 0, 0);
+        scene.add(playerMesh);
+        player.mesh = playerMesh;
+        
+        // Создание врагов (разные цвета и размеры)
+        function createEnemyMesh(type, level) {
+            let color, size, hpBase;
+            switch(type) {
+                case 'zombie': color = 0x8b5a2b; size = 0.7; hpBase = 40; break;
+                case 'runner': color = 0xbc9a6c; size = 0.6; hpBase = 28; break;
+                case 'heavy': color = 0x5e3a2b; size = 1.0; hpBase = 130; break;
+                case 'shooter': color = 0x7c5e3a; size = 0.75; hpBase = 55; break;
+                case 'boss': color = 0xb52e2e; size = 1.4; hpBase = 380; break;
+                default: color = 0x8a6e4b; size = 0.7; hpBase = 40;
+            }
+            const scaleHp = 1 + level * 0.045;
+            const hp = hpBase * scaleHp;
+            const geometry = new THREE.SphereGeometry(size, 24, 24);
+            const material = new THREE.MeshStandardMaterial({ color: color, roughness: 0.5 });
+            const mesh = new THREE.Mesh(geometry, material);
+            mesh.castShadow = true;
+            mesh.userData = { type, hp, maxHp: hp };
+            return mesh;
+        }
+        
+        function getSpawnPosition() {
+            const angle = Math.random() * Math.PI * 2;
+            const radius = 12 + Math.random() * 6;
+            const x = Math.cos(angle) * radius;
+            const z = Math.sin(angle) * radius;
+            return { x, z };
+        }
+        
+        function spawnWave(level) {
+            // удаляем всех врагов
+            enemies.forEach(e => scene.remove(e.mesh));
+            enemies = [];
+            let baseCount = 3 + Math.floor(level / 4);
+            let total = Math.min(22, Math.floor(baseCount * (1 + level / 12)));
+            let typesPool = [];
+            if (level < 11) typesPool = ['zombie'];
+            else if (level < 21) typesPool = ['zombie','runner'];
+            else if (level < 31) typesPool = ['zombie','runner','shooter'];
+            else typesPool = ['zombie','runner','shooter','heavy'];
+            
+            for (let i = 0; i < total; i++) {
+                let chosen = typesPool[Math.floor(Math.random() * typesPool.length)];
+                if (level % 10 === 0 && i === 0) chosen = 'boss';
+                const pos = getSpawnPosition();
+                const mesh = createEnemyMesh(chosen, level);
+                mesh.position.set(pos.x, 0.2, pos.z);
+                scene.add(mesh);
+                let speedBase = (chosen === 'runner' ? 3.6 : (chosen === 'zombie' ? 1.8 : (chosen === 'heavy' ? 1.2 : 2.2)));
+                if (chosen === 'boss') speedBase = 1.5;
+                const speed = speedBase * (1 + Math.min(level * 0.018, 0.65));
+                const damageBase = chosen === 'heavy' ? 21 : (chosen === 'boss' ? 28 : (chosen === 'runner' ? 9 : 11));
+                const damage = damageBase * (1 + level * 0.03);
+                enemies.push({
+                    mesh, type: chosen,
+                    hp: mesh.userData.hp, maxHp: mesh.userData.hp,
+                    speed: speed, damage: damage,
+                    radius: (chosen === 'heavy' ? 0.9 : (chosen === 'boss' ? 1.3 : 0.7)),
+                    shootCooldown: (chosen === 'shooter' || chosen === 'boss') ? 0 : null,
+                    shootDelay: chosen === 'shooter' ? 1.2 : (chosen === 'boss' ? 1.0 : 0),
+                    lastShot: 0,
+                    summonTimer: (chosen === 'boss') ? 0 : null,
+                    summonDelay: 4.8
+                });
+            }
+            // гарантия босса на уровнях кратных 10
+            if (level % 10 === 0 && !enemies.some(e => e.type === 'boss')) {
+                const pos = getSpawnPosition();
+                const mesh = createEnemyMesh('boss', level);
+                mesh.position.set(pos.x, 0.3, pos.z);
+                scene.add(mesh);
+                enemies.push({
+                    mesh, type: 'boss', hp: mesh.userData.hp, maxHp: mesh.userData.hp,
+                    speed: 1.5, damage: 28 * (1+level*0.03), radius: 1.3,
+                    shootCooldown: 0, shootDelay: 1.0, lastShot: 0,
+                    summonTimer: 0, summonDelay: 4.8
+                });
+            }
+        }
+        
+        // Спавн ящиков
+        function generateBoxes(count) {
+            for(let i=0;i<count;i++){
+                let x = (Math.random() - 0.5) * 24;
+                let z = (Math.random() - 0.5) * 24;
+                if (Math.hypot(x, z) < 2.2) continue;
+                const boxGeo = new THREE.BoxGeometry(0.9, 0.6, 0.9);
+                const boxMat = new THREE.MeshStandardMaterial({ color: 0xc28b44 });
+                const boxMesh = new THREE.Mesh(boxGeo, boxMat);
+                boxMesh.position.set(x, 0.2, z);
+                boxMesh.castShadow = true;
+                scene.add(boxMesh);
+                let r = Math.random();
+                let itemType, value;
+                if (r < 0.5) { itemType = 'ammo'; value = 18 + Math.floor(Math.random() * 18); }
+                else if (r < 0.75) { itemType = 'health'; value = 25; }
+                else { itemType = 'armor'; value = 30; }
+                lootBoxes.push({ mesh: boxMesh, itemType, value, position: new THREE.Vector3(x,0.2,z) });
+            }
+        }
+        
+        function pickUpBox(box) {
+            if (box.itemType === 'ammo') addAmmo(box.value);
+            else if (box.itemType === 'health') healPlayer(box.value);
+            else if (box.itemType === 'armor') addArmor(box.value);
+            scene.remove(box.mesh);
+            lootBoxes = lootBoxes.filter(b => b !== box);
+        }
+        
+        // Выстрел игрока (луч из центра экрана/камеры в 3D)
+        function playerShoot() {
+            if (!gameActive || winCondition || levelTransition) return false;
+            if (player.ammo <= 0) return false;
+            const now = performance.now() / 1000;
+            if (now - lastShootTime < SHOOT_DELAY) return false;
+            lastShootTime = now;
+            // направление: от игрока к мыши в мировых координатах (Raycaster)
+            const raycaster = new THREE.Raycaster();
+            const mouse = new THREE.Vector2((mouseX / window.innerWidth) * 2 - 1, -(mouseY / window.innerHeight) * 2 + 1);
+            raycaster.setFromCamera(mouse, camera);
+            const direction = raycaster.ray.direction.clone().normalize();
+            // создать пулю
+            const bulletGeo = new THREE.SphereGeometry(0.2, 8, 8);
+            const bulletMat = new THREE.MeshStandardMaterial({ color: 0xffaa44, emissive: 0x442200 });
+            const bulletMesh = new THREE.Mesh(bulletGeo, bulletMat);
+            bulletMesh.position.copy(player.mesh.position);
+            bulletMesh.position.y += 0.4;
+            scene.add(bulletMesh);
+            bullets.push({
+                mesh: bulletMesh,
+                direction: direction,
+                speed: 18,
+                damage: 24,
+                isPlayer: true,
+                life: true,
+                pos: bulletMesh.position.clone()
+            });
+            player.ammo--;
+            updateUI();
+            return true;
+        }
+        
+        // Обновление врагов (движение, стрельба, призыв)
+        function updateEnemies(deltaTime, nowSec) {
+            for (let i=0; i<enemies.length; i++) {
+                const e = enemies[i];
+                const toPlayer = new THREE.Vector3().subVectors(player.mesh.position, e.mesh.position);
+                const dist = toPlayer.length();
+                if (dist > 0.01) {
+                    const move = Math.min(e.speed * deltaTime, dist - (e.radius + 0.65));
+                    if (move > 0) {
+                        const dir = toPlayer.clone().normalize();
+                        e.mesh.position.x += dir.x * move;
+                        e.mesh.position.z += dir.z * move;
+                    }
+                }
+                // столкновение урон
+                if (dist < e.radius + 0.7) {
+                    damagePlayer(e.damage);
+                    const pushDir = toPlayer.clone().normalize();
+                    e.mesh.position.x += pushDir.x * 0.6;
+                    e.mesh.position.z += pushDir.z * 0.6;
+                }
+                // стрельба для стрелков и боссов
+                if ((e.type === 'shooter' || e.type === 'boss') && e.shootCooldown !== null) {
+                    e.shootCooldown -= deltaTime;
+                    if (e.shootCooldown <= 0 && dist < 11) {
+                        const dirToPlayer = toPlayer.clone().normalize();
+                        const bulletGeo = new THREE.SphereGeometry(0.22, 6, 6);
+                        const bulletMat = new THREE.MeshStandardMaterial({ color: 0xff6644 });
+                        const bulletMesh = new THREE.Mesh(bulletGeo, bulletMat);
+                        bulletMesh.position.copy(e.mesh.position);
+                        bulletMesh.position.y += 0.5;
+                        scene.add(bulletMesh);
+                        bullets.push({
+                            mesh: bulletMesh, direction: dirToPlayer, speed: 9,
+                            damage: e.damage * 0.9, isPlayer: false, life: true,
+                            pos: bulletMesh.position.clone()
+                        });
+                        e.shootCooldown = e.shootDelay;
+                        if (e.type === 'boss') { // двойной выстрел
+                            setTimeout(() => {}, 0);
+                            const b2 = bulletMesh.clone();
+                            scene.add(b2);
+                            bullets.push({ mesh: b2, direction: dirToPlayer, speed: 9, damage: e.damage*0.9, isPlayer: false, life: true, pos: b2.position.clone() });
+                        }
+                    }
+                }
+                // призыв босса
+                if (e.type === 'boss' && e.summonTimer !== null) {
+                    e.summonTimer += deltaTime;
+                    if (e.summonTimer >= e.summonDelay) {
+                        e.summonTimer = 0;
+                        for (let s=0; s<2; s++) {
+                            const angle = Math.random() * Math.PI*2;
+                            const offX = Math.cos(angle)*1.5;
+                            const offZ = Math.sin(angle)*1.5;
+                            const minion = createEnemyMesh('zombie', currentLevel);
+                            minion.position.set(e.mesh.position.x+offX, 0.2, e.mesh.position.z+offZ);
+                            scene.add(minion);
+                            enemies.push({
+                                mesh: minion, type: 'zombie', hp: minion.userData.hp * 0.7, maxHp: minion.userData.hp*0.7,
+                                speed: 2.0, damage: 12, radius: 0.65, shootCooldown: null, shootDelay: 0, lastShot: 0
+                            });
+                        }
+                    }
+                }
+                e.mesh.position.y = 0.2;
+                // обновление жизни врага (визуально)
+                if (e.hp <= 0) {
+                    scene.remove(e.mesh);
+                    enemies.splice(i,1);
+                    killsTotal++;
+                    i--;
+                }
+            }
+        }
+        
+        // Обновление пуль
+        function updateBullets(deltaTime) {
+            for (let i=0; i<bullets.length; i++) {
+                const b = bullets[i];
+                b.pos.x += b.direction.x * b.speed * deltaTime;
+                b.pos.z += b.direction.z * b.speed * deltaTime;
+                b.mesh.position.copy(b.pos);
+                // удаление за границей
+                if (Math.abs(b.pos.x) > 32 || Math.abs(b.pos.z) > 32) {
+                    scene.remove(b.mesh);
+                    bullets.splice(i,1); i--; continue;
+                }
+                let hit = false;
+                if (b.isPlayer) {
+                    for (let j=0; j<enemies.length; j++) {
+                        const e = enemies[j];
+                        const distToEnemy = b.pos.distanceTo(e.mesh.position);
+                        if (distToEnemy < 0.9) {
+                            e.hp -= b.damage;
+                            hit = true;
+                            if (e.hp <= 0) { scene.remove(e.mesh); enemies.splice(j,1); killsTotal++; }
+                            break;
+                        }
+                    }
+                } else {
+                    const distToPlayer = b.pos.distanceTo(player.mesh.position);
+                    if (distToPlayer < 0.85) {
+                        damagePlayer(b.damage);
+                        hit = true;
+                    }
+                }
+                if (hit) {
+                    scene.remove(b.mesh);
+                    bullets.splice(i,1); i--;
+                }
+            }
+        }
+        
+        // Подбор ящиков столкновением
+        function checkBoxPickup() {
+            for (let i=0; i<lootBoxes.length; i++) {
+                const box = lootBoxes[i];
+                const dist = player.mesh.position.distanceTo(box.position);
+                if (dist < 1.0) {
+                    pickUpBox(box);
+                    i--;
+                }
+            }
+        }
+        
+        // Генерация ящиков по таймеру
+        function updateBoxSpawning(delta) {
+            if (!gameActive || winCondition || levelTransition) return;
+            boxRespawnTimer += delta;
+            if (boxRespawnTimer >= BOX_INTERVAL && lootBoxes.length < 5) {
+                generateBoxes(1);
+                boxRespawnTimer = 0;
+            }
+        }
+        
+        // Проверка завершения уровня
+        function checkLevelComplete() {
+            if (levelTransition) return;
+            if (!gameActive) return;
+            if (enemies.length === 0 && !winCondition) {
+                if (currentLevel >= 100) {
+                    winGame();
+                    return;
+                }
+                levelTransition = true;
+                const msgDiv = document.getElementById('levelMessage');
+                msgDiv.innerText = `✅ УРОВЕНЬ ${currentLevel} ПРОЙДЕН! ✅`;
+                msgDiv.classList.remove('hidden');
+                setTimeout(() => {
+                    currentLevel++;
+                    if (currentLevel > 100) { winGame(); return; }
+                    // очистка пуль и старых ящиков? оставляем часть ящиков, но переспавним
+                    bullets.forEach(b => scene.remove(b.mesh));
+                    bullets = [];
+                    lootBoxes.forEach(b => scene.remove(b.mesh));
+                    lootBoxes = [];
+                    spawnWave(currentLevel);
+                    generateBoxes(3 + Math.floor(Math.random() * 3));
+                    levelTransition = false;
+                    msgDiv.classList.add('hidden');
+                    updateUI();
+                    boxRespawnTimer = 0;
+                }, 1800);
+            }
+        }
+        
+        function winGame() {
+            gameActive = false;
+            winCondition = true;
+            document.getElementById('winStats').innerHTML = `Уровень 100 пройден!<br>Уничтожено врагов: ${killsTotal}`;
+            document.getElementById('winPanel').classList.remove('hidden');
+        }
+        
+        function showGameOver() {
+            document.getElementById('gameOverPanel').classList.remove('hidden');
+        }
+        
+        function restartGame() {
+            // сброс
+            gameActive = true;
+            winCondition = false;
+            levelTransition = false;
+            document.getElementById('gameOverPanel').classList.add('hidden');
+            document.getElementById('winPanel').classList.add('hidden');
+            document.getElementById('levelMessage').classList.add('hidden');
+            currentLevel = 1;
+            killsTotal = 0;
+            player.hp = 100;
+            player.armor = 0;
+            player.ammo = 30;
+            player.invincibleTimer = 0;
+            player.mesh.position.set(0, 0, 0);
+            enemies.forEach(e => scene.remove(e.mesh));
+            bullets.forEach(b => scene.remove(b.mesh));
+            lootBoxes.forEach(b => scene.remove(b.mesh));
+            enemies = [];
+            bullets = [];
+            lootBoxes = [];
+            spawnWave(currentLevel);
+            generateBoxes(4);
+            updateUI();
+            boxRespawnTimer = 0;
+            lastShootTime = performance.now()/1000;
+        }
+        
+        // Управление игроком WASD
+        function movePlayer(delta) {
+            if (!gameActive || winCondition || levelTransition) return;
+            let move = new THREE.Vector3(0,0,0);
+            if (keyState.w) move.z -= 1;
+            if (keyState.s) move.z += 1;
+            if (keyState.a) move.x -= 1;
+            if (keyState.d) move.x += 1;
+            move.normalize();
+            move.multiplyScalar(player.speed * delta);
+            let newX = player.mesh.position.x + move.x;
+            let newZ = player.mesh.position.z + move.z;
+            const limit = 22;
+            player.mesh.position.x = Math.min(limit, Math.max(-limit, newX));
+            player.mesh.position.z = Math.min(limit, Math.max(-limit, newZ));
+            // обновление камеры (следует за игроком сверху)
+            camera.position.x = player.mesh.position.x;
+            camera.position.z = player.mesh.position.z + 2.5;
+            camera.position.y = 9.5;
+            camera.lookAt(player.mesh.position.x, 0, player.mesh.position.z);
+            if (player.invincibleTimer > 0) {
+                player.invincibleTimer -= delta;
+                if (Math.floor(Date.now() / 80) % 2 === 0) player.mesh.material.emissiveIntensity = 0.7;
+                else player.mesh.material.emissiveIntensity = 0;
+            } else {
+                player.mesh.material.emissiveIntensity = 0.2;
+            }
+        }
+        
+        // Автоматическая стрельба удержанием
+        function handleAutoShoot(nowSec) {
+            if (!gameActive || winCondition || levelTransition) return;
+            if (mouseDown && (nowSec - lastShootTime >= SHOOT_DELAY)) {
+                playerShoot();
+            }
+        }
+        
+        // События
+        window.addEventListener('keydown', (e) => {
+            const k = e.key.toLowerCase();
+            if (k === 'w') keyState.w = true;
+            if (k === 's') keyState.s = true;
+            if (k === 'a') keyState.a = true;
+            if (k === 'd') keyState.d = true;
+            if (k === 'r') { e.preventDefault(); restartGame(); }
+        });
+        window.addEventListener('keyup', (e) => {
+            const k = e.key.toLowerCase();
+            if (k === 'w') keyState.w = false;
+            if (k === 's') keyState.s = false;
+            if (k === 'a') keyState.a = false;
+            if (k === 'd') keyState.d = false;
+        });
+        window.addEventListener('mousemove', (e) => { mouseX = e.clientX; mouseY = e.clientY; });
+        window.addEventListener('mousedown', (e) => { if (e.button === 0) { mouseDown = true; playerShoot(); e.preventDefault(); } });
+        window.addEventListener('mouseup', (e) => { if (e.button === 0) mouseDown = false; });
+        document.getElementById('restartBtn').addEventListener('click', () => restartGame());
+        document.getElementById('restartGameOver').addEventListener('click', () => restartGame());
+        document.getElementById('restartWin').addEventListener('click', () => restartGame());
+        
+        // Анимационный цикл
+        let lastTime = performance.now();
+        function animate() {
+            const now = performance.now();
+            let delta = Math.min(0.033, (now - lastTime) / 1000);
+            lastTime = now;
+            if (delta > 0.001) {
+                if (gameActive && !winCondition) {
+                    movePlayer(delta);
+                    updateEnemies(delta, now/1000);
+                    updateBullets(delta);
+                    checkBoxPickup();
+                    updateBoxSpawning(delta);
+                    handleAutoShoot(now/1000);
+                    if (!levelTransition) checkLevelComplete();
+                }
+            }
+            renderer.render(scene, camera);
+            requestAnimationFrame(animate);
+        }
+        
+        restartGame(); // старт
+        animate();
+        updateUI();
+    </script>
+</body>
+</html>
